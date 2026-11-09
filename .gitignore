@@ -1,22 +1,56 @@
-Clase_4/movimiento
-Clase_4/fondo.jpg
-Clase_4/harry_potter_0.jpg
-Clase_4/harry_potter_1.jpg
-Clase_5/forest.jpg
-Clase_5/forest.JPG
-Clase_5/people.jpg
-Clase_5/people.JPG
-Clase_5/people.png
-Clase_5/old.png
-Clase_5/moon.jpg
-Clase_5/mr_negative.jpg
-Clase_5/pool.png
-Clase_5/torre.JPG
-Clase_5/volcan.JPG
-Tarea_1/people.rar
+# Permitir explícitamente notebooks y archivos comprimidos (.zip)
+!*.ipynb
+!*.zip
+
+# Formatos de imagen (no subir imágenes)
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.dib
+*.tif
+*.tiff
+*.webp
+*.gif
+*.ico
+*.svg
+*.JPG
+*.JPEG
+*.PNG
+*.BMP
+*.DIB
+*.TIF
+*.TIFF
+*.WEBP
+*.GIF
+*.ICO
+*.SVG
+
+# Carpetas de imágenes descomprimidas, datasets y resultados
+imagenes/
+imagenes_*/
+movimiento/
+CrackForest-dataset/
+people/
+resultados/
 Tarea_1/IMG
-Clase_7/imagenes
-Clase_7/__MACOSX
-Tarea_1/resultados
-Clase_8/faces.JPG
-Clase_8/lion.JPG
+
+# Archivos de sistema y metadatos de compresión macOS
+.DS_Store
+__MACOSX/
+._*
+
+# Python y entornos virtuales
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+
+# Checkpoints de Jupyter Notebook
+.ipynb_checkpoints/
+
+# Configuraciones de IDEs
+.vscode/
+.idea/

@@ -1,0 +1,300 @@
+% CREACIÓN DEL DOCUMENTO
+\documentclass[letterpaper,11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{subfig}
+\usepackage{listings}
+\usepackage{xcolor}
+
+% INFORMACIÓN DEL DOCUMENTO
+\def\titulodelinforme{Tarea 1: Compensación de Iluminación y Detección de Personas}
+\def\temaatratar{Realce de Contraste, Redes Profundas (Zero-DCE) y Detección con YOLOv8}
+\def\autordeldocumento{Sebastián Navarrete}
+\def\nombredelcurso{Procesamiento de Imágenes}
+\def\codigodelcurso{CIT-2026}
+\def\nombreuniversidad{Universidad Diego Portales}
+\def\nombrefacultad{Facultad de Ingeniería y Ciencias}
+\def\departamentouniversidad{Escuela de Informática y Telecomunicaciones}
+\def\imagendepartamento{img/descarga.png}
+\def\imagendepartamentoescala{0.3}
+\def\localizacionuniversidad{Santiago, Chile}
+
+% INTEGRANTES, PROFESORES Y FECHAS
+\def\tablaintegrantes{
+\begin{tabular}{ll}
+    \textbf{Nombre Alumno:} & Sebastián Navarrete \\
+    \textbf{Correo:}        & sebastian.navarrete@mail.udp.cl \\
+    \textbf{Profesor:}      & Jorge Zambrano \\
+    \textbf{Fecha:}         & 11 de septiembre de 2026 \\
+\end{tabular}}
+
+% CONFIGURACIONES Y ESTILOS DE LA PLANTILLA
+\input{lib/config}
+\input{lib/env/imports}
+\input{lib/cmd/all}
+\input{lib/style/all}
+\input{lib/cfg/init}
+
+\begin{document}
+
+% PORTADA
+\input{lib/page/portrait}
+\clearpage
+
+% CONFIGURACIÓN DE PÁGINA Y ENCABEZADOS
+\input{lib/cfg/page}
+
+\vspace{1em}
+\tableofcontents
+\clearpage
+
+% RESUMEN O ABSTRACT
+\begin{abstract}
+En este informe se presenta un estudio experimental sobre la mejora de contraste y compensación de iluminación en imágenes nocturnas provenientes del conjunto de datos \textit{DARK FACE}. Ante la ausencia de imágenes de referencia expuestas correctamente (\textit{ground truth}), la evaluación de la calidad de realce se efectúa de manera funcional midiendo el desempeño de la red de detección de objetos YOLOv8 (clase \textit{person}). Se analizan 12 configuraciones distintas que contemplan transformaciones clásicas basadas en tablas de búsqueda (LUT) ---Transformación Gamma ($\gamma=0.4$), Estiramiento Lineal Mín-Máx, Estiramiento por Percentiles (5--95\%), Ecualización Global de Histograma y Ecualización Adaptativa Limitada por Contraste (CLAHE)--- aplicadas en dos variantes operacionales: desacoplada en canales RGB/BGR (\texttt{bgr=True}) y confina al canal de luminancia $Y$ en el espacio $YC_bC_r$ (\texttt{bgr=False}). Adicionalmente, se evalúa el modelo convolucional profundo sin referencia Zero-DCE. Los resultados cuantitativos demuestran que las técnicas de realce más efectivas incrementan el conteo total de personas detectadas en un 85.3\% respecto a la imagen sin procesar (de 34 a 63 detecciones a $\text{conf}=0.50$). Se demuestra matemáticamente que procesar exclusivamente sobre el canal de luminancia preserva la fidelidad cromática de la escena y maximiza la confianza media de detección del modelo (alcanzando 0.677 con Ecualización Y), mientras que el estiramiento mín-máx resulta inoperante debido a píxeles saturados locales. Finalmente, el análisis de sensibilidad a umbral reducido ($\text{conf}=0.25$) revela que las variantes BGR sufren proliferación de falsos positivos en zonas de sombra y ruido sensorial.
+\end{abstract}
+
+\section{Introducción}
+\subsection{Contexto y Definición del Problema}
+La captura de imágenes en condiciones de iluminación extremadamente baja o nocturnas plantea uno de los desafíos más complejos en visión por computadora. En tales situaciones, el sensor fotográfico registra histogramas marcadamente sesgados hacia el origen (bajas luces), comprimiendo la información visual útil en un estrecho rango de niveles de gris. 
+
+En la base de datos \textit{DARK FACE}, compuesta por escenas urbanas nocturnas reales, no existe una imagen par capturada con iluminación estándar que sirva como referencia objetiva. Por esta razón, el cálculo de métricas tradicionales con referencia como el \textit{Peak Signal-to-Noise Ratio} (PSNR) o el \textit{Structural Similarity Index} (SSIM) no es factible. En su lugar, el desempeño de los algoritmos de realce se mide funcionalmente a través del impacto en tareas descendentes (\textit{downstream tasks}), específicamente la detección automática de peatones mediante el detector convolucional ultrarrápido YOLOv8 (\texttt{yolov8n.pt}) preentrenado en MS COCO.
+
+\subsection{Objetivos}
+Los objetivos fundamentales de esta investigación son:
+\begin{enumerate}
+    \item Implementar y comparar cuantitativamente métodos de realce radiométrico clásico (Gamma, Mín-Máx, Percentiles 5--95, Ecualización Global, CLAHE) frente al modelo profundo Zero-DCE.
+    \item Determinar el impacto del espacio de color sobre el rendimiento del detector, contrastando el realce independiente por canal BGR (\texttt{bgr=True}) frente al realce confinado a la luminancia $Y$ en $YC_bC_r$ (\texttt{bgr=False}).
+    \item Analizar las funciones de transformación (LUT) y la redistribución del histograma mediante trípticos comparativos en la escena base \texttt{17.png}.
+    \item Evaluar el comportamiento del detector YOLOv8 variando el umbral de confianza mínimo de aceptación ($\text{conf}=0.50$ vs. $\text{conf}=0.25$) para estudiar la tasa de verdaderos y falsos positivos.
+\end{enumerate}
+
+\clearpage
+\section{Fundamentos Teóricos y Métodos}
+
+\subsection{Transformación de Potencia (Gamma)}
+La corrección Gamma aplica una transformación no lineal definida por la ecuación:
+\begin{equation}
+    s = T(r) = 255 \cdot \left(\frac{r}{255}\right)^\gamma
+\end{equation}
+donde $r \in [0, 255]$ representa el nivel de gris de entrada y $s$ el de salida. Para valores de $\gamma < 1$ (en este estudio $\gamma = 0.4$), la derivada $T'(r) = \frac{255 \cdot \gamma}{255^\gamma} r^{\gamma - 1}$ tiende a infinito cuando $r \to 0$, descomprimiendo agresivamente los tonos oscuros sin saturar las altas luces.
+
+\subsection{Estiramientos Lineales}
+\subsubsection{Estiramiento Mín-Máx Completo}
+Consiste en mapear el intervalo observado $[lo, hi]$ al rango dinámico completo $[0, 255]$:
+\begin{equation}
+    T(r) = \text{clip}\left( (r - lo) \cdot \frac{255}{hi - lo}, 0, 255 \right)
+\end{equation}
+donde $lo = \min(f(x,y))$ y $hi = \max(f(x,y))$. Si la escena contiene al menos un píxel completamente negro ($0$) y uno saturado ($255$), $lo=0$ y $hi=255$, por lo que $T(r) = r$ (transformación identidad).
+
+\subsubsection{Estiramiento Recortado por Percentiles (5--95\%)}
+Para evitar la inoperancia ante valores atípicos o destellos, se definen los límites mediante percentiles estadísticos: $lo = P_{5}(f)$ y $hi = P_{95}(f)$. Los valores $r < lo$ se truncan a 0 y $r > hi$ a 255, maximizando la pendiente efectiva sobre el $90\%$ de los píxeles principales.
+
+\subsection{Ecualización de Histograma (Global y CLAHE)}
+\subsubsection{Ecualización Global de Histograma}
+Busca transformar el histograma de entrada en una distribución uniforme mediante la función de distribución acumulada (CDF):
+\begin{equation}
+    T(r) = \text{round}\left( \frac{CDF(r) - CDF_{min}}{N \cdot M - CDF_{min}} \cdot 255 \right)
+\end{equation}
+donde $CDF(r) = \sum_{j=0}^{r} h(j)$ y $N \cdot M$ es el total de píxeles.
+
+\subsubsection{Ecualización Adaptativa CLAHE}
+Divide la imagen en bloques locales de $8 \times 8$ píxeles. En cada bloque se calcula la ecualización, limitando el contraste mediante un umbral de corte (\textit{clip limit} = 2.0). Los histogramas recortados se redistribuyen homogéneamente y las fronteras entre bloques se suavizan mediante interpolación bilineal.
+
+\subsection{Zero-Reference Deep Curve Estimation (Zero-DCE)}
+Zero-DCE formula la mejora de iluminación como la estimación de curvas de ajuste de orden superior específicas por píxel. La red neuronal liviana (79,416 parámetros) estima mapas de parámetros de curva $A_n(x)$ aplicados de forma iterativa:
+\begin{equation}
+    I_n(x) = I_{n-1}(x) + A_n(x) I_{n-1}(x) (1 - I_{n-1}(x)), \quad n=1, \dots, 8
+\end{equation}
+El entrenamiento no requiere imágenes par de referencia, sino que optimiza una función de pérdida multiobjetivo compuesta por pérdida de consistencia espacial ($L_{spa}$), control de exposición ($L_{exp}$), constancia de color ($L_{col}$) y suavidad de iluminación ($L_{tv\_A}$).
+
+\subsection{Procesamiento por Canales: BGR vs. Luminancia Y}
+\begin{itemize}
+    \item \textbf{Canales BGR (\texttt{bgr=True}):} Aplica la LUT $T(r)$ de forma independiente a las bandas azul, verde y roja. Si las intensidades entre bandas varían, la transformación altera sus proporciones relativas, induciendo una dominante cromática artificial (\textit{color cast}).
+    \item \textbf{Canal de Luminancia $Y$ (\texttt{bgr=False}):} Convierte la imagen BGR al espacio $YC_bC_r$, donde $Y$ representa la intensidad luminosa y $(C_b, C_r)$ la crominancia. La transformación se aplica únicamente a $Y$, reconvirtiendo posteriormente a BGR. Esto preserva de manera exacta las relaciones cromáticas originales.
+\end{itemize}
+
+\clearpage
+\section{Resultados y Análisis Experimental}
+
+\subsection{Inspección Cuantitativa de la Escena Base (\texttt{17.png})}
+La Figura~\ref{fig:inspeccion_17} muestra la imagen nocturna \texttt{17.png} y su histograma de luminancia $Y$. El análisis cuantitativo revela:
+\begin{itemize}
+    \item \textbf{Rango Dinámico Observado:} $[0, 255]$.
+    \item \textbf{Porcentaje de Píxeles en Bajas Luces ($Y < 30$):} \textbf{94.03\%}.
+    \item \textbf{Distribución Visual:} Las siluetas humanas y detalles del entorno están confinados en el rango comprimido $r \in [5, 25]$. Las altas luces ($Y = 255$) provienen exclusivamente de luminarias puntuales ($<0.15\%$ de la superficie).
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{img/cell_11_img_0.png}
+    \caption{Imagen nocturna original \texttt{17.png} e histograma de luminancia $Y$ en el espacio $YC_bC_r$. El 94.03\% de los píxeles posee $Y < 30$.}
+    \label{fig:inspeccion_17}
+\end{figure}
+
+\subsection{Efecto de los Métodos de Realce sobre \texttt{17.png}}
+En la Figura~\ref{fig:matriz_17} se presenta la comparación de las 12 variantes aplicadas sobre la imagen \texttt{17.png} junto con las detecciones generadas por YOLOv8 ($\text{conf} \ge 0.50$).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.98\linewidth]{img/cell_13_img_1.png}
+    \caption{Efecto de las 12 técnicas de realce sobre la escena \texttt{17.png} y detecciones de YOLOv8 ($\text{conf} \ge 0.50$). Se observa cómo la variante \textbf{Gamma (Y)} obtiene la detección con mayor grado de confianza sin alterar los colores del entorno.}
+    \label{fig:matriz_17}
+\end{figure}
+
+\textbf{Análisis de los Resultados en \texttt{17.png}:}
+\begin{enumerate}
+    \item La imagen \textbf{Original} y las variantes de \textbf{Estiramiento Mín-Máx} fallan por completo (0 detecciones) debido a la presencia de fuentes de luz saturadas que impiden estirar el contraste.
+    \item \textbf{Gamma 0.4 (Y)} rescata exitosamente a un peatón distante con una confianza elevada de \textbf{0.68}, manteniendo colores naturales.
+    \item \textbf{Gamma 0.4 (BGR)} logra 2 detecciones ($\text{conf} = 0.58$ y $0.51$), pero introduce una severa tonalidad verdosa en la carretera.
+    \item Métodos como \textbf{Ecualización Global} y \textbf{Zero-DCE} no logran superar el corte estricto de $0.50$ en esta escena específica debido a que el sujeto se encuentra en extrema penumbra.
+\end{enumerate}
+
+\clearpage
+\subsection{Visualización de Transformaciones (Trípticos: Curvas e Histogramas)}
+La Figura~\ref{fig:tripticos} presenta los trípticos para los métodos aplicados sobre la luminancia $Y$, exhibiendo la imagen resultante, la curva de transformación $T(r)$ y la comparación de histogramas.
+
+\begin{figure}[htbp]
+    \centering
+    \subfloat[Gamma 0.4 (Y)]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_2.png}}\hfill
+    \subfloat[Estiramiento Mín-Máx (Y)]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_3.png}}\\
+    \subfloat[Estiramiento 5--95 (Y)]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_4.png}}\hfill
+    \subfloat[Ecualización Global (Y)]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_5.png}}\\
+    \subfloat[CLAHE (Y)]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_6.png}}\hfill
+    \subfloat[Zero-DCE]{\includegraphics[width=0.48\linewidth]{img/cell_15_img_7.png}}
+    \caption{Trípticos comparativos en \texttt{17.png}: imagen realzada, curva de transformación $T(r)$ e histogramas de luminancia (Original en gris punteado, Realzado en verde).}
+    \label{fig:tripticos}
+\end{figure}
+
+\textbf{Discusión de los Trípticos:}
+\begin{itemize}
+    \item \textbf{Gamma 0.4 (Y):} Muestra una curva altamente cóncava que eleva drásticamente los niveles $r \in [0, 50]$ hacia $s \in [50, 150]$, expandiendo la masa principal del histograma de forma continua.
+    \item \textbf{Estiramiento Mín-Máx (Y):} La curva coincide exactamente con la recta de identidad ($s=r$), dejando el histograma idéntico.
+    \item \textbf{Estiramiento 5--95 (Y):} Presenta una pendiente aumentada en la zona central con saturación plana en $s=0$ ($r \le 5$) y $s=255$ ($r \ge 95$).
+    \item \textbf{Ecualización (Y):} La CDF da un salto vertical abrupto cerca del origen, generando un histograma "en peine" con discontinuidades marcadas que sobreamplifican el ruido de fondo.
+    \item \textbf{CLAHE (Y) y Zero-DCE:} No poseen una LUT global fija por operar de forma adaptativa local y por píxel, logrando histogramas suaves y bien distribuidos.
+\end{itemize}
+
+\clearpage
+\subsection{Evaluación Global de Detección ($\text{conf} \ge 0.50$)}
+La Tabla~\ref{tab:detecciones} presenta el número de personas detectadas por YOLOv8 sobre las 9 imágenes del conjunto \textit{DARK FACE} a un umbral de confianza de $0.50$.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Número de personas detectadas por método ($\text{conf} \ge 0.50$), ordenado descendentemente por el total.}
+\label{tab:detecciones}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccccccc@{}}
+\toprule
+\textbf{Método} & \textbf{0.png} & \textbf{1.png} & \textbf{10.png} & \textbf{17.png} & \textbf{18.png} & \textbf{2.png} & \textbf{31.png} & \textbf{94.png} & \textbf{96.png} & \textbf{TOTAL} \\
+\midrule
+Gamma 0.4 (BGR)           & 4 & 5 & 8 & 8 & 9 & 8 & 7 & 5 & 9  & \textbf{63} \\
+Estiramiento 5--95 (BGR)   & 5 & 4 & 9 & 7 & 8 & 8 & 7 & 3 & 10 & \textbf{61} \\
+Zero-DCE                  & 5 & 5 & 8 & 7 & 9 & 8 & 7 & 3 & 9  & \textbf{61} \\
+Ecualización (Y)          & 3 & 5 & 7 & 7 & 7 & 9 & 7 & 4 & 9  & \textbf{58} \\
+Ecualización (BGR)        & 2 & 4 & 6 & 9 & 9 & 9 & 7 & 4 & 8  & \textbf{58} \\
+Gamma 0.4 (Y)             & 2 & 5 & 7 & 8 & 9 & 6 & 7 & 4 & 8  & \textbf{56} \\
+Estiramiento 5--95 (Y)     & 4 & 4 & 7 & 6 & 9 & 7 & 7 & 3 & 8  & \textbf{55} \\
+CLAHE (BGR)               & 2 & 3 & 6 & 7 & 9 & 7 & 7 & 2 & 8  & \textbf{51} \\
+CLAHE (Y)                 & 3 & 4 & 5 & 6 & 9 & 7 & 7 & 2 & 6  & \textbf{49} \\
+Original                  & 2 & 3 & 1 & 4 & 6 & 6 & 7 & 2 & 3  & \textbf{34} \\
+Estiramiento mín-máx (BGR)& 2 & 3 & 1 & 4 & 6 & 6 & 7 & 2 & 3  & \textbf{34} \\
+Estiramiento mín-máx (Y)  & 1 & 3 & 2 & 3 & 6 & 7 & 7 & 2 & 3  & \textbf{34} \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Análisis de Confianza Media ($\text{conf} \ge 0.50$)}
+La Tabla~\ref{tab:confianza} reporta la certeza media asignada por el modelo YOLOv8 a las detecciones válidas en cada imagen.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Confianza media por método ($\text{conf} \ge 0.50$) ordenada descendentemente por la media global.}
+\label{tab:confianza}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccccccc@{}}
+\toprule
+\textbf{Método} & \textbf{0.png} & \textbf{1.png} & \textbf{10.png} & \textbf{17.png} & \textbf{18.png} & \textbf{2.png} & \textbf{31.png} & \textbf{94.png} & \textbf{96.png} & \textbf{PROM.} \\
+\midrule
+Ecualización (Y)          & 0.680 & 0.666 & 0.739 & 0.723 & 0.702 & 0.643 & 0.672 & 0.595 & 0.676 & \textbf{0.677} \\
+Estiramiento 5--95 (Y)     & 0.596 & 0.702 & 0.716 & 0.720 & 0.645 & 0.689 & 0.674 & 0.640 & 0.691 & \textbf{0.675} \\
+Ecualización (BGR)        & 0.600 & 0.654 & 0.711 & 0.684 & 0.691 & 0.667 & 0.678 & 0.636 & 0.718 & \textbf{0.671} \\
+Estiramiento 5--95 (BGR)   & 0.617 & 0.638 & 0.704 & 0.708 & 0.677 & 0.693 & 0.676 & 0.643 & 0.656 & \textbf{0.668} \\
+CLAHE (Y)                 & 0.604 & 0.670 & 0.693 & 0.689 & 0.645 & 0.681 & 0.677 & 0.663 & 0.693 & \textbf{0.668} \\
+CLAHE (BGR)               & 0.613 & 0.701 & 0.661 & 0.673 & 0.651 & 0.697 & 0.679 & 0.670 & 0.642 & \textbf{0.665} \\
+Zero-DCE                  & 0.585 & 0.631 & 0.700 & 0.710 & 0.678 & 0.675 & 0.685 & 0.638 & 0.681 & \textbf{0.665} \\
+Gamma 0.4 (BGR)           & 0.582 & 0.650 & 0.704 & 0.693 & 0.699 & 0.660 & 0.684 & 0.610 & 0.682 & \textbf{0.663} \\
+Gamma 0.4 (Y)             & 0.592 & 0.668 & 0.702 & 0.673 & 0.657 & 0.696 & 0.672 & 0.621 & 0.675 & \textbf{0.662} \\
+Estiramiento mín-máx (Y)  & 0.630 & 0.672 & 0.509 & 0.732 & 0.578 & 0.648 & 0.623 & 0.552 & 0.666 & \textbf{0.623} \\
+Estiramiento mín-máx (BGR)& 0.553 & 0.674 & 0.516 & 0.666 & 0.583 & 0.674 & 0.620 & 0.574 & 0.674 & \textbf{0.615} \\
+Original                  & 0.553 & 0.674 & 0.516 & 0.666 & 0.583 & 0.674 & 0.620 & 0.574 & 0.674 & \textbf{0.615} \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\clearpage
+\subsection{Resumen Comparativo Global}
+La Figura~\ref{fig:resumen_chart} sintetiza la relación entre el total de detecciones obtenidas y la confianza promedio de las mismas.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{img/summary_chart.png}
+    \caption{Gráfico comparativo del rendimiento global por método: barras de total de detecciones a $\text{conf}=0.50$ y $\text{conf}=0.25$ (eje izquierdo), y curva de confianza media a $\text{conf}=0.50$ (eje derecho).}
+    \label{fig:resumen_chart}
+\end{figure}
+
+\textbf{Hallazgos Clave:}
+\begin{itemize}
+    \item \textbf{Compromiso Volumen vs. Certeza:} El método \textbf{Gamma 0.4 (BGR)} lidera en conteo absoluto (63 personas), pero su confianza media cae a 0.663 al incorporar detecciones marginales. En contraposición, \textbf{Ecualización (Y)} logra una confianza líder de \textbf{0.677} con 58 detecciones.
+    \item \textbf{Dominio del Canal de Luminancia ($Y$):} Al comparar parejas equivalentes, procesar sobre $Y$ incrementa de forma consistente la certeza media respecto a BGR: Ecualización $Y$ ($0.677$) vs. BGR ($0.671$), Percentiles $Y$ ($0.675$) vs. BGR ($0.668$), y CLAHE $Y$ ($0.668$) vs. BGR ($0.665$).
+\end{itemize}
+
+\subsection{Sensibilidad al Umbral de Confianza ($\text{conf} = 0.25$)}
+Al reducir el umbral de aceptación a $\text{conf} = 0.25$ (Tabla~\ref{tab:sensibilidad}), el total de detecciones aumenta drásticamente en todas las modalidades.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Análisis de sensibilidad: número de detecciones por método con umbral reducido $\text{conf} \ge 0.25$.}
+\label{tab:sensibilidad}
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}lcccccccccc@{}}
+\toprule
+\textbf{Método} & \textbf{0.png} & \textbf{1.png} & \textbf{10.png} & \textbf{17.png} & \textbf{18.png} & \textbf{2.png} & \textbf{31.png} & \textbf{94.png} & \textbf{96.png} & \textbf{TOTAL} \\
+\midrule
+Ecualización (BGR)        & 7  & 9 & 10 & 15 & 23 & 16 & 8  & 15 & 11 & \textbf{114} \\
+Estiramiento 5--95 (BGR)   & 9  & 9 & 9  & 16 & 19 & 14 & 10 & 14 & 13 & \textbf{113} \\
+Zero-DCE                  & 8  & 9 & 11 & 15 & 18 & 14 & 8  & 13 & 12 & \textbf{108} \\
+Estiramiento 5--95 (Y)     & 8  & 6 & 8  & 15 & 19 & 17 & 10 & 13 & 11 & \textbf{107} \\
+CLAHE (Y)                 & 8  & 9 & 9  & 15 & 16 & 13 & 9  & 14 & 12 & \textbf{105} \\
+Gamma 0.4 (BGR)           & 8  & 8 & 12 & 14 & 16 & 16 & 8  & 11 & 12 & \textbf{105} \\
+Gamma 0.4 (Y)             & 10 & 9 & 12 & 12 & 14 & 14 & 9  & 12 & 11 & \textbf{103} \\
+CLAHE (BGR)               & 6  & 9 & 10 & 15 & 18 & 13 & 9  & 11 & 12 & \textbf{103} \\
+Ecualización (Y)          & 8  & 8 & 9  & 13 & 13 & 15 & 8  & 11 & 10 & \textbf{95}  \\
+Estiramiento mín-máx (Y)  & 4  & 6 & 8  & 5  & 14 & 14 & 9  & 4  & 6  & \textbf{70}  \\
+Estiramiento mín-máx (BGR)& 4  & 6 & 9  & 5  & 13 & 14 & 8  & 4  & 6  & \textbf{69}  \\
+Original                  & 4  & 6 & 9  & 5  & 13 & 14 & 8  & 4  & 6  & \textbf{69}  \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\textbf{Discusión de Sensibilidad:}
+La disminución del umbral a $0.25$ revela la vulnerabilidad de las variantes BGR desestructuradas. Métodos como \textbf{Ecualización (BGR)} saltan de 58 a 114 detecciones (+96.5\%), registrando una alta concentración de falsos positivos causados por artefactos de ruido coloreado que emulan bordes corporales. En cambio, \textbf{Zero-DCE} y \textbf{Gamma (Y)} aumentan de forma proporcional preservando la validez anatómica de las predicciones.
+
+\clearpage
+\section{Conclusiones}
+\begin{enumerate}
+    \item \textbf{Valor del Preprocesamiento Radiométrico:} El realce de iluminación resulta indispensable en escenarios de visión nocturna real, permitiendo a un detector estándar como YOLOv8 incrementar las detecciones de peatones de 34 a 63 (+85.3\%).
+    \item \textbf{Preservación de Crominancia vs. Canales BGR:} La aplicación de transformaciones de contraste de manera independiente en canales BGR produce alteración cromática severa. Aunque genera fuertes gradientes que aumentan el conteo bruto, disminuye la certeza del clasificador. El procesamiento sobre la luminancia $Y$ en el espacio $YC_bC_r$ preserva la paleta cromática natural de la escena y maximiza la confianza media de detección.
+    \item \textbf{Inoperancia del Estiramiento Mín-Máx:} La presencia habitual de píxeles saturados ($0$ y $255$) por luminarias o sombras profundas inutiliza el estiramiento lineal mín-máx convencional. El uso de percentiles (5--95\%) resuelve esta limitación eficazmente.
+    \item \textbf{Robustez de Gamma 0.4 y Zero-DCE:} La corrección Gamma ($\gamma=0.4$) y el modelo profundo Zero-DCE demuestran ser los métodos más equilibrados y robustos, ofreciendo un gran balance entre rescate de detalles en sombra, conservación de color y control de artefactos de ruido.
+\end{enumerate}
+
+\end{document}

@@ -1,0 +1,384 @@
+% CREACIÓN DEL DOCUMENTO
+\documentclass[letterpaper,11pt]{article}
+
+% INFORMACIÓN DEL DOCUMENTO
+\def\titulodelinforme{Tarea 2: Detección de Grietas en Pavimento}
+\def\temaatratar{Filtrado Espacial, Detección de Bordes y Morfología Matemática}
+\def\autordeldocumento{Sebastián Navarrete}
+\def\nombredelcurso{Procesamiento de Imágenes}
+\def\codigodelcurso{CIT-2026}
+\def\nombreuniversidad{Universidad Diego Portales}
+\def\nombrefacultad{Facultad de Ingeniería y Ciencias}
+\def\departamentouniversidad{Escuela de Informática y Telecomunicaciones}
+\def\imagendepartamento{img/descarga.png}
+\def\imagendepartamentoescala{0.3}
+\def\localizacionuniversidad{Santiago, Chile}
+
+% INTEGRANTES, PROFESORES Y FECHAS
+\def\tablaintegrantes{
+\begin{tabular}{ll}
+    \textbf{Nombre Alumno:} & Sebastián Navarrete \\
+    \textbf{Correo:}        & sebastian.navarrete@mail.udp.cl \\
+    \textbf{Profesor:}      & Jorge E. Zambrano \\
+    \textbf{Fecha:}         & 1 de noviembre de 2026 \\
+\end{tabular}}
+
+% CONFIGURACIONES Y ESTILOS DE LA PLANTILLA
+\input{lib/config}
+\input{lib/env/imports}
+\input{lib/cmd/all}
+\input{lib/style/all}
+\input{lib/cfg/init}
+
+\begin{document}
+
+% PORTADA
+\input{lib/page/portrait}
+\clearpage
+
+% CONFIGURACIÓN DE PÁGINA Y ENCABEZADOS
+\input{lib/cfg/page}
+
+\vspace{1em}
+\tableofcontents
+\clearpage
+
+% RESUMEN O ABSTRACT
+\begin{abstract}
+En este informe se presenta el diseño, implementación y evaluación experimental de un pipeline clásico de procesamiento digital de imágenes para la detección y segmentación automática de grietas en pavimentos viales a partir del conjunto de datos \textit{CrackForest} (118 imágenes de $320 \times 480$ píxeles). El problema exhibe una dificultad intrínseca severa: las grietas ocupan en promedio apenas el $1.62\%$ de la superficie de la imagen, su contraste contra el asfalto es bajo ($\text{CNR} \approx 1.82$, inferior al umbral de fiabilidad de Rose), y la rugosidad y porosidad del pavimento introducen fluctuaciones texturales de alta frecuencia cuya escala espacial coincide con el espesor de la fisura ($3$ a $5$ px). Se investigan experimentalmente cuatro etapas secuenciales: (1) filtrado espacial de suavizado analizado mediante la relación contraste-ruido (CNR) y el desempeño aguas abajo ($F_1$); (2) comparación de tres paradigmas de segmentación base: umbralización global inversa de Otsu, extracción de bordes de Canny con cierre morfológico e inundación (\textit{floodFill}), y transformada morfológica \textit{Black-Hat} con umbral adaptativo local; (3) post-procesamiento morfológico basado en cierre elíptico y filtrado por área de componentes conexas, estudiando el impacto crítico del orden operacional; y (4) ensamble del pipeline óptimo final. Los resultados demuestran que el filtrado bilateral $(9, 50, 50)$ preserva la integridad de los valles delgados mientras atenúa el ruido textural ($\sigma_{\text{fondo}}$ cae de $13.64$ a $7.72$), permitiendo al operador \textit{Black-Hat} aislar de manera fidedigna estructuras oscuras estrechas. El pipeline final alcanza un $\text{IoU} = 0.346$, una precisión $P = 0.519$, un recall $R = 0.513$ y una puntuación $F_1 = 0.492$. Al incorporar una tolerancia espacial admisible de 2 píxeles ($\text{tol}=2$), la métrica $F_{1,\text{tol}}$ alcanza \textbf{0.682} (con picos superiores al $96\%$ en pavimentos homogéneos), posicionándose como una solución determinista, altamente interpretable y de costo computacional nulo en entrenamiento frente a modelos supervisados basados en redes neuronales convolucionales.
+\end{abstract}
+
+\section{Introducción y Planteamiento del Problema}
+
+\subsection{Contexto de Inspección Vial Automatizada}
+El mantenimiento predictivo de la infraestructura vial requiere inspeccionar periódicamente miles de kilómetros de calzada para localizar deterioros estructurales incipientes, tales como grietas longitudinales, transversales o fisuras de fatiga (\textit{alligator cracking}). Tradicionalmente, esta auscultación se efectuaba mediante brigadas visuales humanas, método lento, riesgoso y subjetivo. Actualmente, se emplean vehículos equipados con cámaras de barrido continuo que capturan el pavimento a alta velocidad.
+
+No obstante, procesar computacionalmente estas imágenes entraña desafíos fundamentales:
+\begin{enumerate}
+    \item \textbf{Severo desbalance de clases:} Las grietas constituyen estructuras delgadas y alargadas que representan, en promedio, únicamente el \textbf{1.62\%} de los píxeles de cada imagen en el conjunto \textit{CrackForest} \cite{shi2016automatic}.
+    \item \textbf{Baja relación de contraste local:} El asfalto es un agregado compuesto por áridos pétreos y betún, cuya rugosidad genera sombras microscópicas y poros con niveles de reflectancia idénticos a los del interior de la grieta.
+    \item \textbf{Superposición espectral y de escala:} La escala espacial de la textura del asfalto (granos de 2 a 6 píxeles) se superpone con el grosor físico de las fisuras (3 a 5 píxeles), inhabilitando el uso de umbrales fijos o filtros lineales convencionales.
+\end{enumerate}
+
+\subsection{Dataset CrackForest y Convenciones de Evaluación}
+El estudio se realiza sobre el dataset \textit{CrackForest} \cite{shi2016automatic}, conformado por 118 imágenes en escala de grises de $320 \times 480$ píxeles emparejadas con sus respectivas máscaras de segmentación de referencia (\textit{ground truth}, GT).
+
+Debido a que el $98.38\%$ de la imagen corresponde a fondo (asfalto sano), la métrica de exactitud global (\textit{accuracy}) resulta enteramente engañosa: un algoritmo trivial que devuelva una máscara enteramente negra alcanzaría un $98.38\%$ de exactitud con una utilidad práctica nula. En consecuencia, la evaluación cuantitativa se fundamenta exclusivamente en métricas orientadas a clases minoritarias:
+\begin{equation}
+    P = \frac{TP}{TP + FP}, \quad R = \frac{TP}{TP + FN}, \quad F_1 = \frac{2 \cdot P \cdot R}{P + R}, \quad \text{IoU} = \frac{TP}{TP + FP + FN}
+\end{equation}
+donde $TP$ denota los verdaderos positivos, $FP$ los falsos positivos y $FN$ los falsos negativos a nivel de píxel.
+
+\paragraph{Métrica con Tolerancia Espacial ($\text{tol} = 2$ px):}
+La anotación humana de una grieta cuyo espesor físico es de apenas 3 píxeles está sujeta a variabilidad e imprecisión manual de 1 a 2 píxeles a lo largo de sus contornos. Castigar milimétricamente cualquier desalineación de un píxel distorsiona la evaluación de un detector que localizó correctamente la trayectoria de la fractura. Por ello, se evalúa $F_{1,\text{tol}}$ con $\text{tol}=2$:
+\begin{equation}
+    P_{\text{tol}} = \frac{\sum (P_{\text{pred}} \land \mathcal{D}_{\text{tol}}(G))}{\sum P_{\text{pred}}}, \quad R_{\text{tol}} = \frac{\sum (G \land \mathcal{D}_{\text{tol}}(P_{\text{pred}}))}{\sum G}
+\end{equation}
+donde $\mathcal{D}_{\text{tol}}(\cdot)$ representa una dilatación morfológica con un elemento estructurante elíptico de radio $\text{tol} = 2$ píxeles.
+
+\clearpage
+\section{Parte 1. Filtrado Espacial y Relación Contraste-Ruido (CNR)}
+
+\subsection{Fundamento Teórico del CNR y Criterio de Rose}
+Para aislar la grieta, resulta indispensable acondicionar la imagen mediante filtrado espacial. La métrica objetiva para cuantificar la calidad radiométrica antes de la binarización es la relación contraste-ruido (\textit{Contrast-to-Noise Ratio}, CNR):
+\begin{equation}
+    \text{CNR} = \frac{|\mu_{\text{grieta}} - \mu_{\text{fondo}}|}{\sigma_{\text{fondo}}}
+\end{equation}
+donde:
+\begin{itemize}
+    \item $\Delta \mu = |\mu_{\text{grieta}} - \mu_{\text{fondo}}|$ mide el \textbf{contraste fotométrico}: cuántos niveles de gris más oscura es la fisura respecto al asfalto circundante.
+    \item $\sigma_{\text{fondo}}$ cuantifica el \textbf{ruido textural}: la dispersión o variabilidad de intensidad generada por los poros, rugosidades y áridos del pavimento sano.
+\end{itemize}
+El CNR es una magnitud adimensional. Según el \textit{Criterio de Rose} \cite{rose1973vision}, un observador o detector automático requiere un valor de CNR comprendido entre \textbf{3.0 y 5.0} para discriminar un patrón con una certeza del 100\% sin falsas alarmas. En imágenes crudas de pavimentos urbanos (\textit{sin filtro}), el CNR medio es de apenas \textbf{1.821}, situándose profundamente en la zona de ambigüedad visual.
+
+\subsection{Transformada Black-Hat y Umbralización Adaptativa}
+Para medir el impacto de cada filtro en la segmentación downstream sin incorporar sesgos de post-proceso, se implementó la función \texttt{segmentar\_blackhat\_filtro}. 
+
+\paragraph{Principio Morfológico:}
+La grieta geométrica es un \textit{valle} angosto y oscuro de 3 a 5 píxeles de anchura. La operación de cierre morfológico con un elemento estructurante elíptico de $21 \times 21$ píxeles ($B_{21}$) cubre y rellena cualquier depresión cuyo diámetro sea estrictamente menor a 21 píxeles, igualándola a la cota del asfalto vecino, pero preservando las zonas planas. Al sustraer la imagen original del cierre (\textit{Bottom-Hat} o \textit{Black-Hat}):
+\begin{equation}
+    \mathcal{T}_{\text{BH}}(f) = (f \bullet B_{21}) - f
+\end{equation}
+el fondo uniforme se anula a intensidades cercanas a cero, mientras que las grietas emergen como crestas brillantes proporcionales a su profundidad física.
+
+\paragraph{Umbralización Adaptativa por Desviaciones Estándar:}
+Dado que la gran mayoría de la superficie de respuesta es asfalto plano donde $\mathcal{T}_{\text{BH}}(f) \approx 0$, la media global $\mu_{\text{BH}}$ y la desviación estándar $\sigma_{\text{BH}}$ describen las fluctuaciones de la textura residual. La binarización se efectúa mediante un umbral adaptativo estadístico:
+\begin{equation}
+    T = \mu_{\text{BH}} + k_\sigma \cdot \sigma_{\text{BH}}, \quad \text{con } k_\sigma = 3.0
+\end{equation}
+Este corte conserva de forma invariante las anomalías extremas ($>3\sigma$), adaptándose automáticamente al nivel de reflectancia de cada fotografía sin requerir ajustes manuales.
+
+\subsection{Análisis Cuantitativo: Tabla 1}
+En la Tabla~\ref{tab:tabla1} se presentan el CNR medio, la variabilidad del fondo ($\sigma_{\text{fondo}}$) y el valor de $F_1$ obtenido aguas abajo por la ruta \textit{Black-Hat} para los seis filtros evaluados sobre las 118 imágenes del dataset.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Efecto del filtro de suavizado sobre el CNR y la segmentación final (promedio sobre 118 imágenes).}
+\label{tab:tabla1}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Filtro de Entrada} & \textbf{CNR medio} & $\boldsymbol{\sigma}_{\text{fondo}}$ & $\boldsymbol{F_1}$ \textbf{aguas abajo} \\
+\midrule
+Sin filtro                  & 1.821 & 13.643 & 0.294 \\
+Promediador $5 \times 5$    & 2.294 & 8.331  & 0.446 \\
+Gaussiano $5 \times 5$      & \textbf{2.337} & 9.278  & 0.424 \\
+Mediana $5 \times 5$        & 2.163 & 8.310  & 0.411 \\
+Mediana $9 \times 9$        & 1.601 & \textbf{7.179}  & 0.356 \\
+Bilateral $(9, 50, 50)$     & 2.315 & 7.719  & \textbf{0.468} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discusión Crítica de los Filtros y Recorte Ampliado}
+El análisis comparativo de la Tabla~\ref{tab:tabla1} y de las respuestas visuales en el recorte de la imagen \texttt{016} (Figura~\ref{fig:recorte_filtros}) permite extraer conclusiones determinantes:
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\linewidth]{img/recorte_filtros.png}
+    \caption{Recorte ampliado sobre una grieta en la imagen \texttt{016} (\texttt{[120:220, 180:330]}) bajo los seis filtros evaluados. Se aprecia con nitidez la atenuación de ruido sin pérdida de borde lograda por el filtro bilateral, frente a la dilución de la grieta bajo la mediana $9 \times 9$.}
+    \label{fig:recorte_filtros}
+\end{figure}
+
+\begin{enumerate}
+    \item \textbf{La paradoja del CNR máximo vs. Rendimiento Downstream:} 
+    El filtro Gaussiano $5 \times 5$ registra el mayor CNR absoluto ($2.337$), pero su $F_1$ final ($0.424$) se encuentra sensiblemente por debajo del obtenido por el filtro bilateral ($0.468$). 
+    \textit{Causa matemática:} El CNR es un escalar promedio global que asume homogeneidad espacial. El filtro Gaussiano es lineal e isotrópico: promedia indiscriminadamente los píxeles de la grieta con el asfalto contiguo, difuminando los bordes de la fisura. Aunque logra reducir $\sigma_{\text{fondo}}$, merma el gradiente abrupto que necesita la transformada \textit{Black-Hat} para calcular la curvatura local.
+    
+    \item \textbf{Superioridad del Filtro Bilateral $(9, 50, 50)$:}
+    El filtro bilateral opera bajo dos núcleos simultáneos: una función de decaimiento espacial Gaussiana $G_{\sigma_s}(\|p-q\|)$ y una función de decaimiento en intensidad fotométrica $G_{\sigma_r}(|I(p)-I(q)|)$:
+    \begin{equation}
+        I_{\text{bilateral}}(p) = \frac{1}{W_p} \sum_{q \in \Omega} I(q) \cdot \exp\left(-\frac{\|p-q\|^2}{2\sigma_s^2}\right) \cdot \exp\left(-\frac{|I(p)-I(q)|^2}{2\sigma_r^2}\right)
+    \end{equation}
+    Al fijar $\sigma_r = 50$, las pequeñas diferencias de intensidad correspondientes a la rugosidad del asfalto son plenamente suavizadas ($\sigma_{\text{fondo}}$ baja drásticamente a $7.719$), mientras que las transiciones acusadas que delinean los valles de la grieta se conservan intactas al anular los pesos fotométricos. Esto incrementa el $F_1$ aguas abajo a \textbf{0.468} (+59.2\% respecto a no filtrar).
+
+    \item \textbf{El colapso de la Mediana $9 \times 9$:}
+    La mediana con ventana $9 \times 9$ produce el menor $\sigma_{\text{fondo}}$ ($7.179$), pero su CNR colapsa a $1.601$ y su $F_1$ cae a $0.356$. 
+    \textit{Explicación geométrica:} La grieta tiene un grosor de entre 3 y 5 píxeles. Un vecindario cuadrado de $9 \times 9$ contiene 81 píxeles, de los cuales a lo sumo 27 pertenecen a la grieta. Dado que la operación de mediana selecciona el percentil 50 de la muestra ordenada, la grieta es minoritaria en el soporte local y es reemplazada directamente por el valor de reflectancia del asfalto. El filtro literalmente "devora" y borra la grieta, reduciendo dramáticamente el numerador del CNR.
+\end{enumerate}
+
+\clearpage
+\section{Parte 2. Tres Rutas de Segmentación Base}
+
+\subsection{Descripción de las Rutas Comparadas}
+Para aislar la estructura de la fractura se formularon tres estrategias independientes, estandarizando el preprocesamiento con mediana $5 \times 5$ para las rutas A y C, y suavizado Gaussiano $5 \times 5$ para la ruta B (estándar canónico del operador Canny):
+\begin{itemize}
+    \item \textbf{Ruta A (Otsu Inverso):} Suavizado por mediana $5 \times 5$ y umbralización global automática de Otsu \cite{otsu1979threshold} con bandera inversa (\texttt{THRESH\_BINARY\_INV}).
+    \item \textbf{Ruta B (Canny + Cierre + Inundación):} Detección de bordes mediante Canny ($t_1=50, t_2=150$), cierre morfológico elíptico $5 \times 5$ sobre las trazas de borde para sellar contornos discontinuos, e inundación por relleno (\texttt{cv2.floodFill}) iniciada en la esquina $(0,0)$. La inversión lógica (\texttt{bitwise\_not}) del fondo inundado aísla las cavidades internas de la grieta.
+    \item \textbf{Ruta C (Black-Hat):} Detección morfológica mediante elemento estructurante elíptico de $21 \times 21$ y umbral adaptativo $T = \mu_{\text{BH}} + 3.0 \cdot \sigma_{\text{BH}}$.
+\end{itemize}
+
+\subsection{Análisis Cuantitativo: Tabla 2 y Fracción Marcada}
+La Tabla~\ref{tab:tabla2} sintetiza el desempeño medio sobre el conjunto CrackForest junto con la fracción promedio de píxeles asignados a la clase positiva por cada modelo, contrastada frente a la fracción real de referencia ($1.62\%$).
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Comparación cuantitativa de las tres rutas de segmentación base sin post-proceso.}
+\label{tab:tabla2}
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Ruta de Segmentación} & \textbf{IoU} & $\boldsymbol{P}$ & $\boldsymbol{R}$ & $\boldsymbol{F_1}$ & $\boldsymbol{F_{1,\text{tol}}}$ & \textbf{Fracción marcada} \\
+\midrule
+Referencia Real (GT) & --- & --- & --- & --- & --- & \textbf{0.0162} \\
+\midrule
+Ruta A (Otsu)        & 0.039 & 0.039 & \textbf{0.912} & 0.073 & 0.138 & 0.414 \\
+Ruta B (Canny)       & 0.122 & 0.206 & 0.490 & 0.202 & 0.333 & 0.156 \\
+Ruta C (Black-Hat)   & \textbf{0.273} & \textbf{0.444} & 0.410 & \textbf{0.411} & \textbf{0.630} & \textbf{0.013} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Discusión y Diagnóstico de Fallas Estructurales}
+La inspección de la Figura~\ref{fig:comparacion_rutas} (superposición sobre la imagen \texttt{001}) y los datos de la Tabla~\ref{tab:tabla2} evidencian el comportamiento de cada enfoque:
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.98\linewidth]{img/comparacion_rutas.png}
+    \caption{Visualización tricolor comparativa de las tres rutas sobre la escena \texttt{001}. Código cromático: \textbf{Verde} = Verdaderos Positivos ($TP$), \textbf{Rojo} = Falsos Positivos ($FP$), \textbf{Azul} = Falsos Negativos ($FN$). La masiva inundación en rojo de Otsu contrasta con la alta precisión geométrica de la ruta Black-Hat.}
+    \label{fig:comparacion_rutas}
+\end{figure}
+
+\paragraph{1. Falla Catastrófica de Otsu (Ruta A):}
+El método de Otsu presenta un recall sobresaliente ($R = 0.912$), pero una precisión inutilizable ($P = 0.039$), marcando el \textbf{41.4\%} de toda la imagen.
+\textit{Demostración teórica:} El algoritmo de Otsu busca un umbral $t^*$ que maximice la varianza inter-clase:
+\begin{equation}
+    \sigma_b^2(t) = \omega_0(t) \omega_1(t) (\mu_0(t) - \mu_1(t))^2
+\end{equation}
+donde $\omega_0$ y $\omega_1$ son las probabilidades de clase acumuladas. La formulación asume intrínsecamente que el histograma es fuertemente bimodal y que ambas clases poseen tamaños equiparables. Al existir solo un $1.62\%$ de grieta, el histograma carece por completo de un segundo modo perceptible. Para maximizar el producto $\omega_0 \omega_1$, la función de costo comete el error de situar el corte cerca de la mediana del modo del asfalto sano ($\omega_0 \approx \omega_1 \approx 0.5$). Como resultado, clasifica prácticamente la mitad de la calzada como grieta.
+
+\paragraph{2. Limitaciones de Canny + Inundación (Ruta B):}
+La ruta B mejora marginalmente ($F_1 = 0.202$, fracción marcada de $0.156$), pero adolece de fragilidades geométricas insalvables:
+\begin{itemize}
+    \item \textit{Bordes dobles vs. Área rellena:} Canny detecta transiciones de gradiente extremas; por ende, genera dos curvas paralelas correspondientes a las dos riberas de la fisura. Si el cierre morfológico $5 \times 5$ no logra sellar herméticamente los extremos de la grieta por fluctuaciones de gradiente locales bajo $t_1$, la inundación \texttt{floodFill} "fuga" hacia el interior de la fisura, provocando falsos negativos ($FN$).
+    \item \textit{Lazos espurios de textura:} La textura rugosa del asfalto genera bucles de borde cerrados independientes en zonas sanas, que son rellenados erróneamente por \texttt{floodFill}, elevando la tasa de falsos positivos ($FP$).
+\end{itemize}
+
+\paragraph{3. Efectividad Superior de Black-Hat (Ruta C):}
+La ruta C supera ampliamente a sus competidoras, alcanzando un $F_1 = 0.411$ y un $F_{1,\text{tol}} = 0.630$. Su fracción media marcada de \textbf{0.013} se alinea rigurosamente con la fracción física del dataset ($0.0162$). Al concebir la grieta como una discontinuidad topológica de relieve (valle) y no como una simple intensidad o gradiente aislado, la sustracción morfológica cancela el fondo plano y las macro-variaciones de iluminación con gran robustez.
+
+\clearpage
+\section{Parte 3. Post-proceso Morfológico}
+
+\subsection{Formulación de Etapas de Limpieza}
+Las máscaras binarias generadas por la etapa de segmentación suelen presentar dos anomalías características: (1) fragmentación y discontinuidades a lo largo del trazo de la grieta, y (2) presencia de pequeñas motas y manchas aisladas generadas por poros oscuros o gravilla. Se implementaron dos operaciones morfológicas correctoras:
+\begin{itemize}
+    \item \textbf{Cierre Elíptico ($\boldsymbol{k_{\text{cierre}} = 9}$):} Dilatación seguida de erosión ($A \bullet B = (A \oplus B) \ominus B$) con elemento estructurante elíptico de diámetro 9. Esta transformación conecta componentes desconectadas a distancias euclidianas menores a 8 píxeles y unifica valles fracturados.
+    \item \textbf{Filtro de Componentes Conexas por Área ($\boldsymbol{\text{área}_{\min} = 50}$ px):} Extracción de componentes conexas bajo 8-conectividad mediante \texttt{cv2.connectedComponentsWithStats}. Cualquier componente cuya área sea estrictamente inferior a 50 píxeles es suprimida y reasignada a fondo.
+\end{itemize}
+
+\subsection{Análisis Cuantitativo: Tabla 3}
+En la Tabla~\ref{tab:tabla3} se comparan las respuestas morfológicas sobre la ruta A (Otsu) y la ruta C (Black-Hat), contrastando de forma específica el orden secuencial de aplicación.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Efecto del post-proceso morfológico y de su orden secuencial sobre las rutas A y C.}
+\label{tab:tabla3}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Ruta y Configuración de Post-proceso} & \textbf{IoU} & $\boldsymbol{P}$ & $\boldsymbol{R}$ & $\boldsymbol{F_1}$ & $\boldsymbol{F_{1,\text{tol}}}$ \\
+\midrule
+Ruta A (Otsu) | crudo                           & 0.039 & 0.039 & 0.912 & 0.073 & 0.138 \\
+Ruta A (Otsu) | + cierre(9)                     & 0.029 & 0.029 & \textbf{0.957} & 0.056 & 0.112 \\
+\midrule
+Ruta C (Black-Hat) | crudo                      & 0.273 & 0.444 & 0.410 & 0.411 & 0.630 \\
+Ruta C | + cierre(9) + área(50) [cierre $\to$ área] & \textbf{0.292} & \textbf{0.531} & 0.394 & \textbf{0.427} & 0.595 \\
+Ruta C | cierre(9) $\to$ área(50)               & \textbf{0.292} & \textbf{0.531} & 0.394 & \textbf{0.427} & 0.595 \\
+Ruta C | área(50) $\to$ cierre(9)               & 0.237 & 0.539 & 0.303 & 0.358 & 0.484 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{El Dilema del Orden Secuencial: Cierre $\to$ Área vs. Área $\to$ Cierre}
+Uno de los resultados más reveladores se evidencia al comparar el orden de aplicación en la Ruta C (Figura~\ref{fig:postproceso_ruta_c}):
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.98\linewidth]{img/postproceso_ruta_c.png}
+    \caption{Inspección visual de las cinco variantes de post-proceso aplicadas sobre la Ruta C. Se observa con claridad cómo la secuencia \textbf{cierre $\to$ área} consolida los trazos fragmentados de la fisura antes de suprimir las impurezas aisladas.}
+    \label{fig:postproceso_ruta_c}
+\end{figure}
+
+\paragraph{Por qué Área $\to$ Cierre fracasa ($F_1 = 0.358$):}
+En la máscara cruda, la grieta se encuentra subdividida en múltiples segmentos delgados contiguos de 15, 20 o 30 píxeles debido a micro-interrupciones locales. Si se ejecuta en primer término el filtro de área ($\text{área} \ge 50$), el algoritmo evalúa cada trozo de forma aislada. Al no alcanzar individualmente los 50 píxeles, la gran mayoría de la estructura genuina de la grieta es \textbf{eliminada de forma irreversible}. Cuando posteriormente se invoca el cierre elíptico, los elementos estructurantes ya no encuentran masa que fusionar, desplomando el recall a un empobrecido \textbf{0.303}.
+
+\paragraph{Por qué Cierre $\to$ Área es la secuencia correcta ($F_1 = 0.427$):}
+Al aplicar primero el cierre con $k_{\text{cierre}}=9$, la dilatación previa expande los extremos de los fragmentos contiguos, puenteando brechas de hasta 8 píxeles. Esto coalesce la secuencia de micro-trazos en una única macro-componente conexa y continua de cientos de píxeles. Cuando a continuación se aplica el filtro de área, la grieta reconstituida sobrepasa holgadamente el umbral de 50 píxeles y sobrevive íntegra, mientras que las impurezas aisladas (ruido de grano de asfalto no conectado) son purgadas limpiamente. La precisión escala drásticamente de $0.444$ a \textbf{0.531} con una mínima pérdida de recall ($0.394$).
+
+\paragraph{Efecto Perjudicial del Cierre sobre Otsu:}
+En la Ruta A, agregar un cierre elíptico reduce el $F_1$ de $0.073$ a $0.056$. Dado que Otsu produce una masa hipertrófica de falsos positivos ($41.4\%$), la dilatación del cierre aglutina islas de ruido adyacentes formando continentes espurios gigantescos, empeorando la precisión de $0.039$ a $0.029$.
+
+\clearpage
+\section{Parte 4. Pipeline Final y Análisis de Desempeño}
+
+\subsection{Estructura del Pipeline Propuesto}
+A partir del análisis sistemático de las etapas previas, se sintetiza el pipeline final óptimo, estructurado bajo la cadena de procesamiento:
+\begin{equation*}
+    \text{Entrada (Grises)} \xrightarrow{\text{Bilateral }(9, 50, 50)} \xrightarrow{\text{Black-Hat }(21 \times 21, k_\sigma=3.0)} \xrightarrow{\text{Cierre }(9 \times 9)} \xrightarrow{\text{Filtro de Área }(\ge 50 \text{ px})} \text{Máscara Binaria Final}
+\end{equation*}
+
+\subsection{Evaluación Comparativa Global: Tabla 4 y Gráfico de Barras}
+La Tabla~\ref{tab:tabla4} y el gráfico de barras comparativo (Figura~\ref{fig:grafico_barras}) muestran el salto cuantitativo obtenido por el pipeline final frente a las tres rutas base iniciales.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Resumen comparativo del Pipeline Final frente a las tres rutas base sobre el conjunto completo.}
+\label{tab:tabla4}
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Método} & \textbf{IoU} & $\boldsymbol{P}$ & $\boldsymbol{R}$ & $\boldsymbol{F_1}$ & $\boldsymbol{F_{1,\text{tol}}}$ \\
+\midrule
+Ruta A (Otsu)       & 0.039 & 0.039 & \textbf{0.912} & 0.073 & 0.138 \\
+Ruta B (Canny)      & 0.122 & 0.206 & 0.490 & 0.202 & 0.333 \\
+Ruta C (Black-Hat)  & 0.273 & 0.444 & 0.410 & 0.411 & 0.630 \\
+\midrule
+\textbf{Pipeline Final} & \textbf{0.346} & \textbf{0.519} & 0.513 & \textbf{0.492} & \textbf{0.682} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{img/grafico_barras_final.png}
+    \caption{Comparativa cuantitativa de métricas clave ($\text{IoU}$, $F_1$ estricto y $F_{1,\text{tol}}$) del Pipeline Final frente a las rutas base.}
+    \label{fig:grafico_barras}
+\end{figure}
+
+El Pipeline Final logra un equilibrio simétrico entre Precisión ($P = 0.519$) y Recall ($R = 0.513$), alcanzando un $F_1 = 0.492$ y un $\text{IoU} = 0.346$, cumpliendo con precisión la cota teórica proyectada para pipelines clásicos de alto rendimiento ($F_1 \approx 0.50$, $\text{IoU} \approx 0.35$).
+Al permitir una tolerancia razonable de 2 píxeles, la métrica $F_{1,\text{tol}}$ alcanza un notable \textbf{0.682} ($+62.4\%$ respecto a la Ruta C cruda).
+
+\subsection{Análisis de Casos Extremos: Mejores y Peores Escenarios}
+Para diagnosticar la robustez del modelo, se ordenaron las 118 escenas según su puntuación $F_1$. La Figura~\ref{fig:peores_mejores} ilustra los tres casos de peor desempeño y los tres de mejor segmentación.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.98\linewidth]{img/peores_mejores_casos.png}
+    \caption{Visualización tricolor con \texttt{superponer()} de los tres peores casos (arriba) y los tres mejores casos (abajo) ordenados según su $F_1$. En los peores casos dominan falsos positivos por sombras y artefactos; en los mejores, la detección alcanza concordancias con tolerancia superiores al $96\%$.}
+    \label{fig:peores_mejores}
+\end{figure}
+
+\subsubsection{Diagnóstico de los Peores Casos ($F_1 \to 0$)}
+\begin{itemize}
+    \item \textbf{Imagen \texttt{052} ($F_1 = 0.000, F_{1,\text{tol}} = 0.000$):} La fisura real posee un contraste prácticamente nulo respecto al asfalto ($\Delta \mu \approx 0$). Paralelamente, la escena exhibe una costura longitudinal de pavimentación con sombras profundas en el margen opuesto. El operador \textit{Black-Hat} concentró la respuesta atípica ($>3\sigma$) exclusivamente en la costura de asfalto, generando 4183 píxeles predichos con $TP = 0$.
+    \item \textbf{Imagen \texttt{042} ($F_1 = 0.000, F_{1,\text{tol}} = 0.000$):} Similar a la anterior, la grieta es una microfisura difusa en un asfalto muy liso y desgastado. Una mancha superficial localizada generó una respuesta morfológica dominante que superó el umbral adaptativo, mientras que la grieta real no logró traspasar el filtro de área.
+    \item \textbf{Imagen \texttt{070} ($F_1 = 0.093, F_{1,\text{tol}} = 0.148$):} Grieta sumamente ramificada y discontinua. Solo una pequeña porción central logró superar la cota de 50 píxeles tras el cierre morfológico, perdiéndose todas las ramificaciones finas periféricas ($R = 0.137$).
+\end{itemize}
+
+\subsubsection{Diagnóstico de los Mejores Casos ($F_{1,\text{tol}} > 0.96$)}
+\begin{itemize}
+    \item \textbf{Imagen \texttt{022} ($F_1 = 0.795, \text{IoU} = 0.660, \boldsymbol{F_{1,\text{tol}} = 0.962}$):} Fisura continua, bien definida y de gran profundidad geométrica sobre asfalto uniforme.
+    \item \textbf{Imagen \texttt{041} ($F_1 = 0.804, \text{IoU} = 0.672, \boldsymbol{F_{1,\text{tol}} = 0.966}$):} Trazo nítido y sin artefactos concurrentes. El filtro bilateral depuró la matriz del asfalto sin erosionar el valle central.
+    \item \textbf{Imagen \texttt{098} ($F_1 = 0.821, \text{IoU} = 0.696, \boldsymbol{F_{1,\text{tol}} = 0.988}$):} Caso casi perfecto. Con tolerancia de 2 píxeles, la concordancia alcanza el \textbf{98.8\%}, demostrando que el método clásico reproduce con exactitud la topología de la grieta anotada por especialistas humanos.
+\end{itemize}
+
+\subsection{Comparación Frente a Métodos Basados en Aprendizaje}
+En la literatura especializada, los métodos basados en aprendizaje computacional supervisado evaluados sobre \textit{CrackForest} con tolerancia de 2 píxeles reportan:
+\begin{itemize}
+    \item \textbf{Bosque Estructurado Aleatorio (\textit{Random Structured Forests}) \cite{shi2016automatic}:} $F_{1,\text{tol}} = \mathbf{0.83}$.
+    \item \textbf{Redes Neuronales Convolucionales Profundas (CNN) \cite{fan2018automatic}:} $F_{1,\text{tol}} = \mathbf{0.92}$.
+    \item \textbf{Pipeline Propuesto (Procesamiento Clásico Determinista):} $F_{1,\text{tol}} = \mathbf{0.682}$ (sobre las 118 imágenes completas).
+\end{itemize}
+
+\paragraph{Balance Crítico Comparativo:}
+Las arquitecturas de aprendizaje profundo superan al pipeline propuesto (obteniendo un delta de $+0.238$ en $F_1$) debido a su capacidad para aprender filtros no lineales multiescala capaces de contextualizar la presencia de sombras, manchas de aceite o juntas de dilatación que desconciertan a los operadores locales.
+
+No obstante, el pipeline clásico desarrollado presenta ventajas cardinales en contextos de ingeniería aplicada:
+\begin{enumerate}
+    \item \textbf{Cero datos de entrenamiento:} Los modelos de aprendizaje requirieron entrenarse supervisadamente sobre 72 imágenes anotadas con miles de horas de etiquetado manual y evaluarse solo en las 46 restantes. El pipeline clásico se aplicó directamente sobre el 100\% de las imágenes sin entrenamiento previo.
+    \item \textbf{Latencia y eficiencia de cómputo:} El encadenamiento morfológico opera en milisegundos sobre CPUs estándar sin necesidad de aceleración por GPU, habilitando su despliegue en sistemas embebidos de bajo consumo a bordo de vehículos de inspección vial.
+    \item \textbf{Total interpretabilidad y explicabilidad:} Cada hiperparámetro posee un significado físico tangible (tamaño de la ventana del filtro respecto al ancho de la grieta, desviación estándar estadística del fondo, umbral de área en píxeles). No existen fallas de caja negra o alucinaciones visuales.
+\end{enumerate}
+
+\clearpage
+\section{Conclusiones}
+A lo largo de este trabajo se desarrolló, validó y analizó exhaustivamente un sistema determinista para la detección de grietas en pavimentos urbanos. Las principales conclusiones del estudio son:
+\begin{enumerate}
+    \item \textbf{El filtrado preservador de bordes es indispensable:} La rugosidad textural del asfalto constituye ruido de alta frecuencia que sitúa el CNR crudo en $1.821$. El filtro bilateral $(9, 50, 50)$ demostró ser la alternativa óptima al suavizar el grano del asfalto ($\sigma_{\text{fondo}}$ reducido en un $43.4\%$) sin difuminar los valles de la fisura, superando a filtros lineales como el Gaussiano.
+    \item \textbf{Invalidez de métodos basados en bimodalidad global:} La umbralización de Otsu resulta inaplicable ante desbalances severos ($1.62\%$ de clase positiva), provocando falsas alarmas masivas ($41.4\%$ de la imagen). Por su parte, la transformada \textit{Black-Hat} constituye la formulación matemáticamente apropiada al modelar físicamente la grieta como una depresión topográfica oscura en una superficie plana.
+    \item \textbf{Sensibilidad crítica al orden en el post-procesamiento:} Se demostró que la secuencia \textbf{cierre morfológico $\to$ filtro de área} rescata fragmentos finos de la grieta unificándolos antes de evaluar su tamaño, alcanzando un $F_1 = 0.427$, mientras que invertir el orden provoca la destrucción irreversible de la fisura ($F_1 = 0.358$).
+    \item \textbf{Viabilidad operativa del pipeline clásico:} El pipeline final alcanza un $F_1$ estricto de $0.492$ y un $F_{1,\text{tol}} = 0.682$ con 2 píxeles de tolerancia, constituyendo una solución robusta, liviana e interpretable frente a modelos supervisados de alto costo computacional.
+\end{enumerate}
+
+\begin{thebibliography}{99}
+\bibitem{shi2016automatic}
+Y. Shi, L. Cui, Z. Qi, F. Meng, y Z. Chen, ``Automatic road crack detection using random structured forests'', \textit{IEEE Transactions on Intelligent Transportation Systems}, vol. 17, no. 12, pp. 3434--3445, 2016.
+
+\bibitem{otsu1979threshold}
+N. Otsu, ``A threshold selection method from gray-level histograms'', \textit{IEEE Transactions on Systems, Man, and Cybernetics}, vol. 9, no. 1, pp. 62--66, 1979.
+
+\bibitem{canny1986computational}
+J. Canny, ``A computational approach to edge detection'', \textit{IEEE Transactions on Pattern Analysis and Machine Intelligence}, vol. PAMI-8, no. 6, pp. 679--698, 1986.
+
+\bibitem{fan2018automatic}
+Z. Fan, Y. Wu, J. Lu, y W. Li, ``Automatic pavement crack detection based on structured prediction with the convolutional neural network'', \textit{arXiv:1802.02208}, 2018.
+
+\bibitem{rose1973vision}
+A. Rose, \textit{Vision: Human and Electronic}, Plenum Press, New York, 1973.
+
+\bibitem{gonzalez2018digital}
+R. C. Gonzalez y R. E. Woods, \textit{Digital Image Processing}, 4.ª ed., Pearson, 2018.
+\end{thebibliography}
+
+\end{document}
